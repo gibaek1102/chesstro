@@ -3,7 +3,7 @@ import { Board, setPieceThemes } from './board.js?v=4';
 import { THEMES } from './pieces.js?v=4';
 let ptUnlocked = false, ptSel = { w: 'classic', b: 'classic' };
 try { ptUnlocked = localStorage.getItem('chesstro-unlock') === '1'; ptSel = { ...ptSel, ...JSON.parse(localStorage.getItem('chesstro-ptheme') || '{}') }; } catch {}
-import { createLocalBackend } from './local.js?v=5';
+import { createLocalBackend } from './local.js?v=6';
 
 // 서버 없이 브라우저(WASM)에서 실행하는 모드: config.js 가 켜거나, 주소에 ?local 을 붙이면 켜진다.
 const LOCAL = window.LUNARIS_LOCAL === true || window.TERRANION_LOCAL === true || new URLSearchParams(location.search).has('local');
@@ -12,7 +12,7 @@ let backend = null;
 // ===================== i18n =====================
 const T = {
   ko: {
-    tab_play: '대국', tab_live: '라이브 자가대국', color: '색', engine: '엔진', self_w: '백', self_b: '흑', self_think: '생각시간', white: '백', black: '흑', random: '랜덤', thinktime: '생각 시간', pace: '수 간격', pthemes: '기물 테마', pw: '백', pb: '흑', unlocked: '숨겨진 기물 테마가 열렸습니다', relocked: '기물 테마를 숨겼습니다', classic: '기본',
+    tab_play: '대국', tab_live: '라이브 자가대국', color: '색', engine: '엔진', style: '스타일', style_b: '중간', style_a: '공격적', style_d: '수비적', style_note_b: '기본 성향입니다.', style_note_a: '상대 킹을 압박하고 기물을 남기며 무승부를 피합니다. 세기 손실은 측정 오차(±35 Elo) 안입니다.', style_note_d: '내 킹 압박을 피하고 불리하면 무승부를 노립니다. 같은 세기 상대로 약 −43 Elo의 대가가 있습니다.', style_note_l: 'Lunaris에는 스타일 설정이 없습니다. Terranion에서만 적용됩니다.', self_w: '백', self_b: '흑', self_think: '생각시간', white: '백', black: '흑', random: '랜덤', thinktime: '생각 시간', pace: '수 간격', pthemes: '기물 테마', pw: '백', pb: '흑', unlocked: '숨겨진 기물 테마가 열렸습니다', relocked: '기물 테마를 숨겼습니다', classic: '기본',
     lv1: '1 · 입문', lv2: '2 · 쉬움', lv3: '3 · 보통', lv4: '4 · 0.3초', lv5: '5 · 1초', lv6: '6 · 3초',
     newgame: '새 게임', undo: '무르기', flip: '판 뒤집기', btn_resign: '기권', golive: '● 라이브', recent: '최근 대국',
     pgn: 'PGN 내려받기 (최근 2MB)', foot: 'Chesstro는 직접 학습한 NNUE 평가 함수를 쓰는 UCI 체스 엔진(Terranion, Lunaris)을 제공합니다.',
@@ -26,7 +26,7 @@ const T = {
     local_note: '이 브라우저 안에서 돌아가는 자가대국입니다. 탭을 떠나면 멈춰요.', rand_open: '시작 국면은 다양성을 위한 무작위 오프닝입니다 (수 번호는 그 국면부터).', your_color_w: '백', your_color_b: '흑', eval_label: '평가',
   },
   en: {
-    tab_play: 'Play', tab_live: 'Live self-play', color: 'Color', engine: 'Engine', self_w: 'White', self_b: 'Black', self_think: 'Think time', white: 'White', black: 'Black', random: 'Random', thinktime: 'Think time', pace: 'Move interval', pthemes: 'Piece themes', pw: 'White', pb: 'Black', unlocked: 'Hidden piece themes unlocked', relocked: 'Piece themes hidden', classic: 'Classic',
+    tab_play: 'Play', tab_live: 'Live self-play', color: 'Color', engine: 'Engine', style: 'Style', style_b: 'Balanced', style_a: 'Aggressive', style_d: 'Defensive', style_note_b: 'Default play style.', style_note_a: 'Pressures your king, keeps pieces on and avoids draws. Strength cost is within measurement error (±35 Elo).', style_note_d: 'Avoids pressure on its own king and plays for a draw when worse. Costs about −43 Elo against an equal opponent.', style_note_l: 'Lunaris has no style setting. It applies to Terranion only.', self_w: 'White', self_b: 'Black', self_think: 'Think time', white: 'White', black: 'Black', random: 'Random', thinktime: 'Think time', pace: 'Move interval', pthemes: 'Piece themes', pw: 'White', pb: 'Black', unlocked: 'Hidden piece themes unlocked', relocked: 'Piece themes hidden', classic: 'Classic',
     lv1: '1 · Beginner', lv2: '2 · Easy', lv3: '3 · Normal', lv4: '4 · 0.3s', lv5: '5 · 1s', lv6: '6 · 3s',
     newgame: 'New game', undo: 'Take back', flip: 'Flip board', btn_resign: 'Resign', golive: '● Live', recent: 'Recent games',
     pgn: 'Download PGN (last 2 MB)', foot: 'Chesstro offers UCI chess engines with self-trained NNUE evaluation (Terranion, Lunaris).',
@@ -47,7 +47,7 @@ function applyLang() {
   document.documentElement.lang = lang;
   document.querySelectorAll('[data-i18n]').forEach((e) => { e.textContent = t(e.dataset.i18n); });
   $('lang').textContent = lang === 'ko' ? 'EN' : '한';
-  renderPlay(); renderLive(); showTime(); showSkins(); showPace(); showPT();
+  renderPlay(); renderLive(); showTime(); showSkins(); showPace(); showPT(); syncStyleUI();
 }
 const $ = (id) => document.getElementById(id);
 const fmtN = (n) => (n >= 1e9 ? (n / 1e9).toFixed(2) + 'B' : n >= 1e6 ? (n / 1e6).toFixed(1) + 'M' : n >= 1e3 ? (n / 1e3).toFixed(0) + 'K' : String(n));
@@ -296,10 +296,20 @@ $('p-unit').onchange = () => {   // 단위를 바꾸면 같은 시간이 되도�
   setFromMs(ms, +$('p-unit').value);
   showTime(); saveTime();
 };
+// 스타일: Terranion 에서만 적용된다. 선택은 이 브라우저에 저장된다.
+function syncStyleUI() {
+  const lun = $('p-engine').value === 'lunaris';
+  $('p-style').disabled = lun;
+  $('p-style-note').textContent = lun ? t('style_note_l') : t('style_note_' + $('p-style').value);
+}
+try { const sv = localStorage.getItem('chesstro-style-v1'); if (sv && ['a', 'b', 'd'].includes(sv)) $('p-style').value = sv; } catch {}
+$('p-style').onchange = () => { try { localStorage.setItem('chesstro-style-v1', $('p-style').value); } catch {} syncStyleUI(); };
+$('p-engine').addEventListener('change', syncStyleUI);
+syncStyleUI();
 $('p-new').onclick = () => {
   if (!wsOpen) return;
   play.pendingNew = true; play.closedByServer = false;
-  send({ type: 'new', color: $('p-color').value === 'r' ? 'random' : $('p-color').value, movetime: thinkMs(), engine: $('p-engine').value });
+  send({ type: 'new', color: $('p-color').value === 'r' ? 'random' : $('p-color').value, movetime: thinkMs(), engine: $('p-engine').value, style: $('p-style').value });
 };
 $('p-undo').onclick = () => send({ type: 'undo' });
 $('p-resign').onclick = () => send({ type: 'resign' });

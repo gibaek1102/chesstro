@@ -71,7 +71,7 @@ export function createLocalBackend(emit) {
     }
   }
 
-  async function newGame({ color, movetime, engine }) {
+  async function newGame({ color, movetime, engine, style }) {
     play.engineId = engine === 'terranion' ? 'terranion' : 'lunaris';
     play.epoch++;
     play.movetime = clampMs(movetime, 3600000);
@@ -79,6 +79,8 @@ export function createLocalBackend(emit) {
     play.game = new Chess(); play.over = null; play.lastEval = null; play.busy = false;
     if (play.engine) { play.engine.kill(); play.engine = null; }   // 탐색 중일 수 있는 워커를 확실히 정리
     if (!(await ensureEngine())) { emit({ type: 'error', code: 'engine_failed' }); return emit(state()); }
+    // 스타일은 Terranion 만 지원한다 (a=공격적 +70, d=수비적 −100 + 무승부 선호, 그 외=중간). 새 워커라 매 판 다시 보낸다.
+    if (play.engineId === 'terranion') play.engine.send(`setoption name Style value ${{ a: 'Aggressive', d: 'Defensive' }[style] || 'Balanced'}`);
     play.engine.newGame();
     emit(state());
     if (play.game.turn() !== play.humanColor) await engineMove();

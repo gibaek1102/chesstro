@@ -53,6 +53,16 @@
           </label>
         </div>
         <div class="row">
+          <label><span data-i18n="style">스타일</span>
+            <select id="p-style">
+              <option value="b" data-i18n="style_b">중간</option>
+              <option value="a" data-i18n="style_a">공격적</option>
+              <option value="d" data-i18n="style_d">수비적</option>
+            </select>
+          </label>
+        </div>
+        <div class="dim" id="p-style-note" style="font-size:12px;margin:-2px 0 8px"></div>
+        <div class="row">
           <label><span><span data-i18n="thinktime">생각 시간</span>: <b id="p-time-val">1초</b></span>
             <span class="timerow">
               <input type="number" id="p-time" min="0" step="any" value="1" inputmode="decimal">
@@ -140,6 +150,6 @@
 </footer>
 
 <script src="./config.js"></script>
-<script type="module" src="./app.js?v=5"></script>
+<script type="module" src="./app.js?v=6"></script>
 </body>
 </html>
