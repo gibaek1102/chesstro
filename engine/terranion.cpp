@@ -1,4 +1,4 @@
-// Terranion 1.4 (Lunaris 1.2.1 기반; SPSA 튜닝, ProbCut/cutNode/다중 보정/경험 학습, v2 넷 지원) — UCI chess engine + self-play data generator
+// Terranion 1.7 (1.6 + qsearch 체크 회피 FQEvade: 8000노드 7200판 +9.7 ±4.5 vs 1.6; 1.6 = 1.5 + 위협 기반 히스토리: 8000노드 3600판 +12.3 ±6.3 vs 1.5; 1.5 = 1.4 + 탐색 패키지 4종 +4.9 ±4.3; Lunaris 1.2.1 기반; SPSA 튜닝, ProbCut/cutNode/다중 보정/경험 학습, v2 넷 지원) — UCI chess engine + self-play data generator
 // 개선: 튜닝 가능한 탐색 상수(UCI 옵션, SPSA), 기능 플래그, 싱귤러 확장, 캡처 히스토리, 히스토리 가지치기/LMR, 히스토리 malus
 // Build: g++ -O3 -march=native -std=c++17 -pthread terranion.cpp -o terranion
 //
@@ -847,6 +847,8 @@ struct ThreadData {
     int16_t contHist[12][64][12][64];
     int16_t capHist[12][64][7];                // capture history [mover][to][victim type]
     int16_t corrHist[2][16384];                // eval correction by pawn structure, units of 1/256 cp
+    int16_t thHist[4][4096];                   // quiet history by (from attacked?, to attacked?) x from x to
+    int16_t pawnHist[512][12][64];             // quiet history by pawn structure [pawn hash][mover][to]
     int16_t corrNp[2][2][16384];               // ... by non-pawn material of each colour [stm][colour]
     int16_t corrMinor[2][16384];               // ... by minor pieces of both colours
     int16_t corrCont[2][12][64];               // ... by the previous move (piece, to)
@@ -872,7 +874,7 @@ U64 totalNodes(SearchShared &S) { U64 t = 0; for (auto &d : S.threads) t += d->n
 void clearHistories(SearchShared &S) {
     for (auto &d : S.threads) {
         memset(d->histTab, 0, sizeof d->histTab); memset(d->contHist, 0, sizeof d->contHist);
-        memset(d->corrHist, 0, sizeof d->corrHist); memset(d->capHist, 0, sizeof d->capHist); memset(d->corrNp, 0, sizeof d->corrNp); memset(d->corrMinor, 0, sizeof d->corrMinor); memset(d->corrCont, 0, sizeof d->corrCont); memset(d->corrKing, 0, sizeof d->corrKing); memset(d->counterMove, 0, sizeof d->counterMove);
+        memset(d->corrHist, 0, sizeof d->corrHist); memset(d->pawnHist, 0, sizeof d->pawnHist); memset(d->thHist, 0, sizeof d->thHist); memset(d->capHist, 0, sizeof d->capHist); memset(d->corrNp, 0, sizeof d->corrNp); memset(d->corrMinor, 0, sizeof d->corrMinor); memset(d->corrCont, 0, sizeof d->corrCont); memset(d->corrKing, 0, sizeof d->corrKing); memset(d->counterMove, 0, sizeof d->counterMove);
     }
 }
 void rebuildRep(ThreadData *d) { memset(d->repCnt, 0, sizeof d->repCnt); for (int i = 0; i < d->histLen; i++) d->repCnt[d->keyHist[i] & 4095]++; }
@@ -974,6 +976,8 @@ int T_RFP_M = 65, T_RFP_D = 6, T_NMP_BASE = 3, T_NMP_DIV = 4, T_FUT = 163, T_LMP
     T_AGGR = 0, T_DRAWV = 300, T_CONTEMPT = 50, T_STY_W = 4, T_STY_P = 2, F_VOTE = 0, F_CUTNODE = 1, F_PROBCUT = 1, F_MULTICORR = 1, F_CONT4 = 1, F_SING2 = 1, T_CUTR = 1, T_PC_D = 7, T_PC_M = 153,
     T_CP_W = 13, T_CN_W = 16, T_CM_W = 10, T_CC_W = 19, T_CK_W = 3, T_SDX = 9, T_STX = 121, T_C4_W = 3,
     F_SING = 1, F_CAPH = 1, F_LMRHIST = 1, F_HPRUNE = 0, F_LMRIMP = 1, F_HMALUS = 1, F_LMRCAP = 0, F_LMPIMP = 1;
+int F_NMP2 = 1, T_NMP_EV = 200, F_RFPBL = 1, F_PAWNH = 1, T_PH_W = 1, F_LMR2 = 1, T_DEEP = 70;   // 1.5: NMP 평가차 감소·RFP 블렌드·폰 구조 히스토리·LMR 보정
+int F_QEVADE = 1, F_THREATH = 1, T_TH_W = 1;   // 1.7: 위협 기반 히스토리 켬 / qsearch 체크 회피(FQEvade) 켬 (3차 재검정 H1 수락)
 Tun TUNS[] = {
     {"RfpMargin", &T_RFP_M, 20, 200, 65}, {"RfpDepth", &T_RFP_D, 2, 10, 6}, {"NmpBase", &T_NMP_BASE, 1, 6, 3},
     {"NmpDiv", &T_NMP_DIV, 2, 12, 4}, {"FutMargin", &T_FUT, 40, 300, 163}, {"LmpBase", &T_LMP_B, 1, 10, 5},
@@ -991,6 +995,9 @@ Tun TUNS[] = {
     {"FSing", &F_SING, 0, 1, 1}, {"FCapHist", &F_CAPH, 0, 1, 1}, {"FLmrHist", &F_LMRHIST, 0, 1, 1},
     {"FHistPrune", &F_HPRUNE, 0, 1, 0}, {"FLmrImp", &F_LMRIMP, 0, 1, 1}, {"FHistMalus", &F_HMALUS, 0, 1, 1},
     {"FLmrCap", &F_LMRCAP, 0, 1, 0}, {"FLmpImp", &F_LMPIMP, 0, 1, 1},
+    {"FNmp2", &F_NMP2, 0, 1, 1}, {"NmpEv", &T_NMP_EV, 50, 600, 200}, {"FRfpBlend", &F_RFPBL, 0, 1, 1},
+    {"FPawnHist", &F_PAWNH, 0, 1, 1}, {"PawnHistW", &T_PH_W, 0, 4, 1}, {"FLmr2", &F_LMR2, 0, 1, 1}, {"DeepMargin", &T_DEEP, 20, 300, 70},
+    {"FQEvade", &F_QEVADE, 0, 1, 1}, {"FThreatHist", &F_THREATH, 0, 1, 1}, {"ThreatHistW", &T_TH_W, 0, 4, 1},
 };
 void initLmr() {
     for (int d = 0; d < 64; d++) for (int m = 0; m < 64; m++)
@@ -1138,7 +1145,8 @@ struct MovePicker {
     enum { TT, GEN_C, GOOD_C, KILL0, KILL1, COUNTER, GEN_Q, QUIET, BAD_INIT, BAD, DONE };
     const Position &p;
     Move tt, k0, k1, cm;
-    const int16_t *ch1 = nullptr, *ch2 = nullptr, *ch4 = nullptr;
+    const int16_t *ch1 = nullptr, *ch2 = nullptr, *ch4 = nullptr, *ph = nullptr, *th = nullptr;
+    U64 thr = 0;
     int stage = TT;
     bool skipQuiets = false;
     bool goodCap = false;   // last returned move is a capture already proven SEE >= 0
@@ -1213,6 +1221,8 @@ struct MovePicker {
                     if (ch1) sc += ch1[idx];
                     if (ch2) sc += ch2[idx];
                     if (ch4) sc += ch4[idx] * T_C4_W;
+                    if (ph) sc += ph[idx] * T_PH_W;
+                    if (th) { int fr = mFrom(m); sc += th[((((thr >> fr) & 1) << 1) | ((thr >> to) & 1)) * 4096 + fr * 64 + to] * T_TH_W; }
                     ml.m[n] = m; ml.score[n++] = sc;
                 }
                 ml.n = n; qi = nc;
@@ -1254,6 +1264,14 @@ inline void doChild(Position &c, Move m, int ply) {
 }
 
 // ===================== Search =====================
+inline U64 attacksBy(const Position &p, int c) {
+    U64 a = 0, b = p.bb[pc(c, PAWN)]; while (b) a |= pawnAtt[c][poplsb(b)];
+    b = p.bb[pc(c, KNIGHT)]; while (b) a |= knightAtt[poplsb(b)];
+    b = p.bb[pc(c, BISHOP)]; while (b) a |= bishopAtt(poplsb(b), p.all);
+    b = p.bb[pc(c, ROOK)]; while (b) a |= rookAtt(poplsb(b), p.all);
+    b = p.bb[pc(c, QUEEN)]; while (b) { int sq = poplsb(b); a |= bishopAtt(sq, p.all) | rookAtt(sq, p.all); }
+    return a | kingAtt[lsb(p.bb[pc(c, KING)])];
+}
 int qsearch(Position &p, int alpha, int beta, int ply) {
     if ((++nodes & 2047) == 0) checkTime();
     if (stopped()) return 0;
@@ -1265,33 +1283,37 @@ int qsearch(Position &p, int alpha, int beta, int ply) {
         if (!pvNode && (e.flag == TT_EXACT || (e.flag == TT_LOWER && ttScore >= beta) || (e.flag == TT_UPPER && ttScore <= alpha))) return ttScore;
     }
     int stand = evaluate(p, ply);
+    bool evade = F_QEVADE && p.inCheck();
     if (ply >= MAXPLY - 1) return stand;
-    if (ttHit && abs(ttScore) < MATE - MAXPLY && (e.flag == TT_EXACT || (e.flag == TT_LOWER && ttScore > stand) || (e.flag == TT_UPPER && ttScore < stand))) stand = ttScore;
-    if (stand >= beta) return stand;
-    if (stand > alpha) alpha = stand;
+    if (!evade && ttHit && abs(ttScore) < MATE - MAXPLY && (e.flag == TT_EXACT || (e.flag == TT_LOWER && ttScore > stand) || (e.flag == TT_UPPER && ttScore < stand))) stand = ttScore;
+    if (!evade && stand >= beta) return stand;
+    if (!evade && stand > alpha) alpha = stand;
     int origAlpha = alpha;
     Move bestMove = 0;
-    MoveList ml; genMoves(p, ml, GEN_CAPS);
-    for (int i = 0; i < ml.n; i++) ml.score[i] = ml.m[i] == ttMove ? 10000000 : capScore(p, ml.m[i]);
+    MoveList ml; genMoves(p, ml, evade ? GEN_ALL : GEN_CAPS);
+    for (int i = 0; i < ml.n; i++) ml.score[i] = ml.m[i] == ttMove ? 10000000 : ((evade && !isCapture(p, ml.m[i]) && !mPromo(ml.m[i])) ? histTab[p.board[mFrom(ml.m[i])]][mTo(ml.m[i])] / 16 - 100000 : capScore(p, ml.m[i]));
     for (int i = 0; i < 8; i++) ml.score[ml.n + i] = INT_MIN;
     ChkInfo ci; bool ciReady = false;
-    int best = stand;
+    int best = evade ? -INF : stand;
+    int nlegalQ = 0;
     for (int i = 0; i < ml.n; i++) {
         pickBest(ml.m, ml.score, ml.n, i);
         Move m = ml.m[i];
-        if (!mPromo(m)) {
+        if (!evade && !mPromo(m)) {
             int victim = mFlag(m) == 1 ? PAWN : ptype(p.board[mTo(m)]);
             if (stand + SEE_VAL[victim] + T_DELTA < alpha) continue;   // delta pruning
             if (!see(p, m, 0)) continue;                            // skip losing captures (SEE only when reached)
         }
         if (!ciReady) { computeChk(p, ci); ciReady = true; }
         if (!legalMove(p, m, ci)) continue;
+        nlegalQ++;
         Position c = p;
         doChild(c, m, ply);
         int s = -qsearch(c, -beta, -alpha, ply + 1);
         if (stopped()) return 0;
         if (s > best) { best = s; bestMove = m; if (s > alpha) { alpha = s; if (s >= beta) break; } }
     }
+    if (evade && !nlegalQ) return -MATE + ply;
     {   // never evict a deeper search entry with a qsearch one
         TTData cur; ttRead(p.key, cur);
         if (cur.depth <= 0) ttWrite(p.key, ttPack(bestMove, toTT(best, ply), 0, best >= beta ? TT_LOWER : (best > origAlpha ? TT_EXACT : TT_UPPER)));
@@ -1354,7 +1376,7 @@ int search(Position &p, int depth, int alpha, int beta, int ply, bool doNull, Mo
 
     if (!pvNode && !inCheck) {
         // Reverse futility pruning
-        if (!excluded && depth <= T_RFP_D && staticEval - T_RFP_M * (depth - improving) >= beta && abs(beta) < MATE - MAXPLY) return staticEval;
+        if (!excluded && depth <= T_RFP_D && staticEval - T_RFP_M * (depth - improving) >= beta && abs(beta) < MATE - MAXPLY) return F_RFPBL ? (staticEval + beta) / 2 : staticEval;
         // Null move pruning
         if (doNull && !excluded && depth >= 3 && staticEval >= beta && hasNonPawn(p)) {
             Position c = p; makeNull(c);
@@ -1363,6 +1385,7 @@ int search(Position &p, int depth, int alpha, int beta, int ply, bool doNull, Mo
             TD->stk[ply].piece = -1;
             pushKey(c.key);
             int R = T_NMP_BASE + depth / T_NMP_DIV;
+            if (F_NMP2) R += min(3, (staticEval - beta) / T_NMP_EV);
             int s = -search(c, depth - 1 - R, -beta, -beta + 1, ply + 1, false, 0, !cutNode);
             popKey();
             if (stopped()) return 0;
@@ -1402,6 +1425,12 @@ int search(Position &p, int depth, int alpha, int beta, int ply, bool doNull, Mo
     }
 
     MovePicker mp(p, ttMove, ply);
+    int16_t (*phT)[64] = TD->pawnHist[pawnIdx & 511];
+    if (F_PAWNH) mp.ph = &phT[0][0];
+    U64 thrN = F_THREATH ? attacksBy(p, p.side ^ 1) : 0;
+    int16_t *thH = TD->thHist[0];
+    if (F_THREATH) { mp.th = thH; mp.thr = thrN; }
+    auto thIdx = [&](Move mm) { int fr = mFrom(mm), t2 = mTo(mm); return ((((thrN >> fr) & 1) << 1) | ((thrN >> t2) & 1)) * 4096 + fr * 64 + t2; };
     ChkInfo ci; computeChk(p, ci);
     int best = -INF, legal = 0, origAlpha = alpha;
     Move bestMove = 0;
@@ -1470,11 +1499,16 @@ int search(Position &p, int depth, int alpha, int beta, int ply, bool doNull, Mo
                 if (c.inCheck()) r--;
                 if (F_LMRIMP) r += improving ? -1 : 1;
                 if (F_CUTNODE && cutNode) r += T_CUTR;
-                if (F_LMRHIST && quiet) r -= (histTab[movedPiece][mTo(m)] + contScore(ply, movedPiece, mTo(m))) / T_LMRH;
+                if (F_LMR2 && quiet && ttMove && isCapture(p, ttMove)) r++;
+                if (F_LMRHIST && quiet) r -= (histTab[movedPiece][mTo(m)] + contScore(ply, movedPiece, mTo(m)) + (F_PAWNH ? phT[movedPiece][mTo(m)] * T_PH_W : 0) + (F_THREATH ? thH[thIdx(m)] * T_TH_W : 0)) / T_LMRH;
                 r = max(0, min(r, depth - 2));
             }
             s = -search(c, depth - 1 - r + ext, -alpha - 1, -alpha, ply + 1, true, 0, true);
-            if (s > alpha && r > 0) s = -search(c, depth - 1 + ext, -alpha - 1, -alpha, ply + 1, true, 0, !cutNode);
+            if (s > alpha && r > 0) {
+                int nd = depth - 1 + ext;
+                if (F_LMR2 && s > best + T_DEEP && nd < MAXPLY - 8) nd++;   // 감소 탐색이 확실히 좋으면 한 수 더 깊게
+                s = -search(c, nd, -alpha - 1, -alpha, ply + 1, true, 0, !cutNode);
+            }
             if (s > alpha && s < beta) s = -search(c, depth - 1 + ext, -beta, -alpha, ply + 1, true);
         }
         popKey();
@@ -1508,6 +1542,8 @@ int search(Position &p, int depth, int alpha, int beta, int ply, bool doNull, Mo
                             if (ply >= 1 && TD->stk[ply - 1].piece >= 0) gravity(contHist[TD->stk[ply - 1].piece][TD->stk[ply - 1].to][pce][to], b);
                             if (ply >= 2 && TD->stk[ply - 2].piece >= 0) gravity(contHist[TD->stk[ply - 2].piece][TD->stk[ply - 2].to][pce][to], b);
                             if (F_CONT4 && ply >= 4 && TD->stk[ply - 4].piece >= 0) gravity(contHist[TD->stk[ply - 4].piece][TD->stk[ply - 4].to][pce][to], b);
+                            if (F_PAWNH) gravity(phT[pce][to], b);
+                            if (F_THREATH) gravity(thH[thIdx(qm)], b);
                         }
                     }
                     break;
@@ -1994,7 +2030,7 @@ bool uciLine(const string &line) {
     string cmd; ss >> cmd;
     if (cmd == "uci") {
         lock_guard<mutex> lk(ioMtx);
-        cout << "id name Terranion 1.4\nid author Eric\n"
+        cout << "id name Terranion 1.7\nid author Eric\n"
              << "option name Hash type spin default 64 min 1 max 4096\n"
              << "option name Threads type spin default 1 min 1 max 256\n"
              << "option name Move Overhead type spin default 50 min 0 max 5000\n"
