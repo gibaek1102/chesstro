@@ -428,7 +428,7 @@ applyLang();
 connect();
 showTab(location.hash === '#live' ? 'live' : 'play');
 if (LOCAL) {
-  $('ver').textContent = 'Terranion 1.4 · Lunaris 1.2.1 · NNUE · WASM';
+  $('ver').textContent = 'Terranion 1.7 · Lunaris 1.2.1 · NNUE · WASM';
   $('l-pgn').addEventListener('click', (e) => {
     e.preventDefault();
     const url = URL.createObjectURL(new Blob([backend.pgn()], { type: 'application/x-chess-pgn' }));
